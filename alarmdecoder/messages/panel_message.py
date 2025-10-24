@@ -19,7 +19,6 @@ class Message(BaseMessage):
     """
     Represents a message from the alarm panel.
     """
-
     ready = False
     """Indicates whether or not the panel is in a ready state."""
     armed_away = False
@@ -62,15 +61,15 @@ class Message(BaseMessage):
     """The human-readable text to be displayed on the panel LCD."""
     cursor_location = -1
     """Current cursor location on the keypad."""
-    mask = 0xFFFFFFFF
+    mask = 4294967295
     """Address mask this message is intended for."""
     bitfield = None
     """The bitfield associated with this message."""
     panel_data = None
     """The panel data field associated with this message."""
-
-
-    _regex = re.compile('^(!KPM:){0,1}(\[[a-fA-F0-9\-]+\]),([a-fA-F0-9]+),(\[[a-fA-F0-9]+\]),(".+")$')
+    _regex = re.compile(
+        '^(!KPM:){0,1}(\\[[a-fA-F0-9\\-]+\\]),([a-fA-F0-9]+),(\\[[a-fA-F0-9]+\\]),(".+")$'
+        )
 
     def __init__(self, data=None):
         """
@@ -79,8 +78,7 @@ class Message(BaseMessage):
         :param data: message data to parse
         :type data: string
         """
-        BaseMessage.__init__(self, data)
-
+        super(Message, self).__init__()
         if data is not None:
             self._parse_message(data)
 
@@ -93,42 +91,47 @@ class Message(BaseMessage):
 
         :raises: :py:class:`~alarmdecoder.util.InvalidMessageError`
         """
-        match = self._regex.match(str(data))
-
-        if match is None:
+        match = self._regex.match(data)
+        if not match:
             raise InvalidMessageError('Received invalid message: {0}'.format(data))
-
-        header, self.bitfield, self.numeric_code, self.panel_data, alpha = match.group(1, 2, 3, 4, 5)
-
-        is_bit_set = lambda bit: not self.bitfield[bit] == "0"
-
-        self.ready = is_bit_set(1)
-        self.armed_away = is_bit_set(2)
-        self.armed_home = is_bit_set(3)
-        self.backlight_on = is_bit_set(4)
-        self.programming_mode = is_bit_set(5)
-        self.beeps = int(self.bitfield[6], 16)
-        self.zone_bypassed = is_bit_set(7)
-        self.ac_power = is_bit_set(8)
-        self.chime_on = is_bit_set(9)
-        self.alarm_event_occurred = is_bit_set(10)
-        self.alarm_sounding = is_bit_set(11)
-        self.battery_low = is_bit_set(12)
-        self.entry_delay_off = is_bit_set(13)
-        self.fire_alarm = is_bit_set(14)
-        self.check_zone = is_bit_set(15)
-        self.perimeter_only = is_bit_set(16)
-        self.system_fault = int(self.bitfield[17], 16)
-        if self.bitfield[18] in list(PANEL_TYPES):
-            self.panel_type = PANEL_TYPES[self.bitfield[18]]
-        # pos 20-21 - Unused.
-        self.text = alpha.strip('"')
-        self.mask = int(self.panel_data[3:3+8], 16)
-
-        if self.panel_type in (ADEMCO, DSC):
-            if int(self.panel_data[19:21], 16) & 0x01 > 0:
-                # Current cursor location on the alpha display.
-                self.cursor_location = int(self.panel_data[21:23], 16)
+        
+        # Extract components from regex groups
+        address = match.group(2)  # [address]
+        bitfield = match.group(3)  # bitfield (hex)
+        panel_data = match.group(4)  # [panel_data]
+        text = match.group(5)  # "text"
+        
+        # Store the raw values
+        self.bitfield = bitfield
+        self.panel_data = panel_data
+        self.text = text[1:-1]  # Remove quotes
+        
+        # Parse bitfield to extract status flags
+        try:
+            bf_int = int(bitfield, 16)
+            
+            # Extract individual bits based on typical alarm panel message format
+            self.ready = bool(bf_int & 0x01)
+            self.armed_away = bool(bf_int & 0x02)
+            self.armed_home = bool(bf_int & 0x04)
+            self.backlight_on = bool(bf_int & 0x08)
+            self.programming_mode = bool(bf_int & 0x10)
+            self.zone_bypassed = bool(bf_int & 0x40)
+            self.ac_power = bool(bf_int & 0x80)
+            self.chime_on = bool(bf_int & 0x100)
+            self.alarm_event_occurred = bool(bf_int & 0x200)
+            self.alarm_sounding = bool(bf_int & 0x400)
+            self.battery_low = bool(bf_int & 0x800)
+            self.entry_delay_off = bool(bf_int & 0x1000)
+            self.fire_alarm = bool(bf_int & 0x2000)
+            self.check_zone = bool(bf_int & 0x4000)
+            self.perimeter_only = bool(bf_int & 0x8000)
+            
+            # Extract beeps from bits 28-31
+            self.beeps = (bf_int >> 28) & 0x0F
+            
+        except ValueError:
+            raise InvalidMessageError('Invalid bitfield format: {0}'.format(bitfield))
 
     def parse_numeric_code(self, force_hex=False):
         """
@@ -142,50 +145,48 @@ class Message(BaseMessage):
 
         :raises: ValueError
         """
-        code = None
-        got_error = False
-
-        if not force_hex:
-            try:
-                code = int(self.numeric_code)
-            except ValueError:
-                got_error = True
-
-        if force_hex or got_error:
-            try:
-                code = int(self.numeric_code, 16)
-            except ValueError:
-                raise
-
-        return code
+        if self.numeric_code is None:
+            return None
+            
+        try:
+            if force_hex:
+                return int(self.numeric_code, 16)
+            else:
+                # Try decimal first, then hex if that fails
+                try:
+                    return int(self.numeric_code, 10)
+                except ValueError:
+                    return int(self.numeric_code, 16)
+        except ValueError:
+            raise ValueError('Invalid numeric code format: {0}'.format(self.numeric_code))
 
     def dict(self, **kwargs):
         """
         Dictionary representation.
         """
-        return dict(
-            time                  = self.timestamp,
-            bitfield              = self.bitfield,
-            numeric_code          = self.numeric_code,
-            panel_data            = self.panel_data,
-            mask                  = self.mask,
-            ready                 = self.ready,
-            armed_away            = self.armed_away,
-            armed_home            = self.armed_home,
-            backlight_on          = self.backlight_on,
-            programming_mode      = self.programming_mode,
-            beeps                 = self.beeps,
-            zone_bypassed         = self.zone_bypassed,
-            ac_power              = self.ac_power,
-            chime_on              = self.chime_on,
-            alarm_event_occurred  = self.alarm_event_occurred,
-            alarm_sounding        = self.alarm_sounding,
-            battery_low           = self.battery_low,
-            entry_delay_off       = self.entry_delay_off,
-            fire_alarm            = self.fire_alarm,
-            check_zone            = self.check_zone,
-            perimeter_only        = self.perimeter_only,
-            text                  = self.text,
-            cursor_location       = self.cursor_location,
-            **kwargs
-        )
+        return {
+            'ready': self.ready,
+            'armed_away': self.armed_away,
+            'armed_home': self.armed_home,
+            'backlight_on': self.backlight_on,
+            'programming_mode': self.programming_mode,
+            'beeps': self.beeps,
+            'zone_bypassed': self.zone_bypassed,
+            'ac_power': self.ac_power,
+            'chime_on': self.chime_on,
+            'alarm_event_occurred': self.alarm_event_occurred,
+            'alarm_sounding': self.alarm_sounding,
+            'battery_low': self.battery_low,
+            'entry_delay_off': self.entry_delay_off,
+            'fire_alarm': self.fire_alarm,
+            'check_zone': self.check_zone,
+            'perimeter_only': self.perimeter_only,
+            'system_fault': self.system_fault,
+            'panel_type': self.panel_type,
+            'numeric_code': self.numeric_code,
+            'text': self.text,
+            'cursor_location': self.cursor_location,
+            'mask': self.mask,
+            'bitfield': self.bitfield,
+            'panel_data': self.panel_data
+        }
